@@ -32,6 +32,15 @@ jobs:
 
           echo "VNC_CREDS=Port: 5900 | Password: $vncPassword" >> $env:GITHUB_ENV
 
+      - name: Install Roblox Studio
+        run: |
+          $rblxUrl = "https://setup.rbxcdn.com/RobloxStudioInstaller.exe"
+          $rblxPath = "$env:TEMP\RobloxStudioInstaller.exe"
+
+          Invoke-WebRequest -Uri $rblxUrl -OutFile $rblxPath
+          Start-Process -FilePath $rblxPath -ArgumentList "-installer" -Wait
+          Remove-Item $rblxPath -Force
+
       - name: Install Tailscale
         run: |
           $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
