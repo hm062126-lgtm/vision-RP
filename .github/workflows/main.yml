@@ -15,9 +15,9 @@ jobs:
           $vncUrl = "https://www.tightvnc.com/download/2.8.85/tightvnc-2.8.85-gpl-setup-64bit.msi"
           $installerPath = "$env:TEMP\tightvnc.msi"
 
-          Invoke-WebRequest -Uri $vncUrl -OutFile $installerPath
+          Invoke-WebRequest -Uri $vncUrl -OutFile $installerPath -UseBasicParsing
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart", "ADDLOCAL=Server", "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=1", "SET_PASSWORD=1", "VALUE_OF_PASSWORD=$vncPassword", "SET_VIEW_ONLY_PASSWORD=1", "VALUE_OF_VIEW_ONLY_PASSWORD=$vncViewPassword", "SET_USECONTROLAUTH=1", "VALUE_OF_USECONTROLAUTH=1", "SET_ALLOWLOOPBACK=1", "VALUE_OF_ALLOWLOOPBACK=1" -Wait
-          Remove-Item $installerPath -Force
+          Remove-Item $installerPath -Force -ErrorAction SilentlyContinue
 
           netsh advfirewall firewall delete rule name="VNC-Tailscale" -ErrorAction SilentlyContinue
           netsh advfirewall firewall add rule name="VNC-Tailscale" dir=in action=allow protocol=TCP localport=5900
@@ -37,18 +37,22 @@ jobs:
           $rblxUrl = "https://setup.rbxcdn.com/RobloxStudioInstaller.exe"
           $rblxPath = "$env:TEMP\RobloxStudioInstaller.exe"
 
-          Invoke-WebRequest -Uri $rblxUrl -OutFile $rblxPath
-          Start-Process -FilePath $rblxPath -ArgumentList "-installer" -Wait
-          Remove-Item $rblxPath -Force
+          Invoke-WebRequest -Uri $rblxUrl -OutFile $rblxPath -UseBasicParsing
+          $proc = Start-Process -FilePath $rblxPath -ArgumentList "--silent" -PassThru
+          $finished = $proc.WaitForExit(180000)
+          if (-not $finished) {
+              Write-Host "Roblox Studio installer is taking longer than 3 minutes; continuing setup..."
+          }
+          Remove-Item $rblxPath -Force -ErrorAction SilentlyContinue
 
       - name: Install Tailscale
         run: |
           $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
           $installerPath = "$env:TEMP\tailscale.msi"
 
-          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath -UseBasicParsing
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
-          Remove-Item $installerPath -Force
+          Remove-Item $installerPath -Force -ErrorAction SilentlyContinue
 
       - name: Establish Tailscale Connection
         run: |
