@@ -1,51 +1,52 @@
-name: VNC
+name: Remote Access (Windows & macOS)
 
 on:
   workflow_dispatch:
+    inputs:
+      os_type:
+        description: 'Choose OS'
+        required: true
+        default: 'windows'
+        type: choice
+        options:
+          - windows
+          - macos
 
 jobs:
-  secure-vnc:
+  windows-vnc-rdp:
+    if: ${{ inputs.os_type == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 3600
     steps:
-      - name: Install and Configure TightVNC
+      - name: Enable RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+          $password = "admin@123"
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          if (-not (Get-LocalUser -Name "TOOLBOXLAP" -ErrorAction SilentlyContinue)) {
+              New-LocalUser -Name "TOOLBOXLAP" -Password $securePass -AccountNeverExpires
+          }
+          Add-LocalGroupMember -Group "Administrators" -Member "TOOLBOXLAP" -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "TOOLBOXLAP" -ErrorAction SilentlyContinue
+
+      - name: Install TightVNC
         run: |
           $vncPassword = "admin@123"
-          $vncViewPassword = "view@123"
           $vncUrl = "https://www.tightvnc.com/download/2.8.85/tightvnc-2.8.85-gpl-setup-64bit.msi"
           $installerPath = "$env:TEMP\tightvnc.msi"
 
           Invoke-WebRequest -Uri $vncUrl -OutFile $installerPath -UseBasicParsing
-          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart", "ADDLOCAL=Server", "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=1", "SET_PASSWORD=1", "VALUE_OF_PASSWORD=$vncPassword", "SET_VIEW_ONLY_PASSWORD=1", "VALUE_OF_VIEW_ONLY_PASSWORD=$vncViewPassword", "SET_USECONTROLAUTH=1", "VALUE_OF_USECONTROLAUTH=1", "SET_ALLOWLOOPBACK=1", "VALUE_OF_ALLOWLOOPBACK=1" -Wait
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart", "ADDLOCAL=Server", "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=1", "SET_PASSWORD=1", "VALUE_OF_PASSWORD=$vncPassword", "SET_USECONTROLAUTH=1", "VALUE_OF_USECONTROLAUTH=1" -Wait
           Remove-Item $installerPath -Force -ErrorAction SilentlyContinue
-
-          netsh advfirewall firewall delete rule name="VNC-Tailscale" -ErrorAction SilentlyContinue
-          netsh advfirewall firewall add rule name="VNC-Tailscale" dir=in action=allow protocol=TCP localport=5900
-
-          $tvnService = Get-Service -Name "tvnserver" -ErrorAction SilentlyContinue
-          if (-not $tvnService) {
-              Write-Error "TightVNC service (tvnserver) installation failed"
-              exit 1
-          }
+          netsh advfirewall firewall add rule name="VNC" dir=in action=allow protocol=TCP localport=5900
           Restart-Service -Name "tvnserver" -Force
-          Start-Sleep -Seconds 3
 
-          echo "VNC_CREDS=Port: 5900 | Password: $vncPassword" >> $env:GITHUB_ENV
-
-      - name: Install Roblox Studio
-        run: |
-          $rblxUrl = "https://setup.rbxcdn.com/RobloxStudioInstaller.exe"
-          $rblxPath = "$env:TEMP\RobloxStudioInstaller.exe"
-
-          Invoke-WebRequest -Uri $rblxUrl -OutFile $rblxPath -UseBasicParsing
-          $proc = Start-Process -FilePath $rblxPath -ArgumentList "--silent" -PassThru
-          $finished = $proc.WaitForExit(180000)
-          if (-not $finished) {
-              Write-Host "Roblox Studio installer is taking longer than 3 minutes; continuing setup..."
-          }
-          Remove-Item $rblxPath -Force -ErrorAction SilentlyContinue
-
-      - name: Install Tailscale
+      - name: Connect Tailscale (Windows)
         run: |
           $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
           $installerPath = "$env:TEMP\tailscale.msi"
@@ -54,39 +55,71 @@ jobs:
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
           Remove-Item $installerPath -Force -ErrorAction SilentlyContinue
 
-      - name: Establish Tailscale Connection
-        run: |
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
-          $tsIP = $null
-          $retries = 0
-          while (-not $tsIP -and $retries -lt 10) {
-              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
-              Start-Sleep -Seconds 5
-              $retries++
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-win-$env:GITHUB_RUN_ID
+
+          $tsIP = ""
+          for ($i = 0; $i -lt 15; $i++) {
+              $tsIP = (& "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4).Trim()
+              if ($tsIP) { break }
+              Start-Sleep -Seconds 4
           }
           if (-not $tsIP) {
-              Write-Error "Tailscale IP not assigned. Exiting."
+              Write-Error "Failed to get Tailscale IP. Check TAILSCALE_AUTH_KEY."
               exit 1
           }
           echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
 
-      - name: Verify VNC Accessibility
+      - name: Hold Windows Session
         run: |
-          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
-          $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 5900
-          if (-not $testResult.TcpTestSucceeded) {
-              Write-Error "TCP connection to VNC port 5900 failed"
-              exit 1
-          }
-          Write-Host "TCP connectivity to VNC port 5900 successful!"
-
-      - name: Maintain Connection
-        run: |
-          Write-Host "`n=== VNC ACCESS ==="
-          Write-Host "Address: $env:TAILSCALE_IP:5900"
-          Write-Host "Password: admin@123"
-          Write-Host "==================`n"
+          Write-Host "=========================================="
+          Write-Host "VNC Address: $env:TAILSCALE_IP:5900"
+          Write-Host "RDP Address: $env:TAILSCALE_IP:3389"
+          Write-Host "User (RDP):  TOOLBOXLAP"
+          Write-Host "Password:    admin@123"
+          Write-Host "=========================================="
           while ($true) {
-              Write-Host "[$(Get-Date)] VNC Active - Use Cancel workflow to terminate"
+              Write-Host "[$(Get-Date)] Running..."
               Start-Sleep -Seconds 300
           }
+
+  macos-vnc:
+    if: ${{ inputs.os_type == 'macos' }}
+    runs-on: macos-latest
+    timeout-minutes: 3600
+    steps:
+      - name: Enable VNC on macOS
+        run: |
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
+            -activate -configure -access -on -clientopts -setvnclegacy -vnclegacy yes \
+            -setvncpw -vncpw "admin@123" -restart -agent -privs -all
+
+      - name: Connect Tailscale (macOS)
+        run: |
+          brew install --cask tailscale
+          sudo /Applications/Tailscale.app/Contents/MacOS/Tailscale up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-mac-$env:GITHUB_RUN_ID
+
+          TS_IP=""
+          for i in $(seq 1 15); do
+            TS_IP=$(tailscale ip -4 2>/dev/null || /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4 2>/dev/null || true)
+            if [ -n "$TS_IP" ]; then
+              break
+            fi
+            sleep 4
+          done
+
+          if [ -z "$TS_IP" ]; then
+            echo "Failed to get Tailscale IP on macOS. Check TAILSCALE_AUTH_KEY."
+            exit 1
+          fi
+          echo "TAILSCALE_IP=$TS_IP" >> $env:GITHUB_ENV
+
+      - name: Hold macOS Session
+        run: |
+          echo "=========================================="
+          echo "macOS VNC Address: $TAILSCALE_IP:5900"
+          echo "Password:          admin@123"
+          echo "=========================================="
+          while true; do
+            echo "[$(date)] Running..."
+            sleep 300
+          done
